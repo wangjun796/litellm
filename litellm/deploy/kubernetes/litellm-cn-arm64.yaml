@@ -1,7 +1,11 @@
 # LiteLLM (Chinese + enterprise-unlocked) ARM64 deployment for Ascend + openEuler + vLLM + Kubernetes.
 #
+# Online variant: the nodes must be able to reach ghcr.io. For air-gapped clusters use
+# litellm-cn-arm64-offline.yaml (import the Release tarball first), see README.md in this directory.
+#
 # Prereq on the cluster:
 #   1. The image: ghcr.io/wangjun796/litellm:cn-arm64 (built by .github/workflows/build-arm64-image.yml).
+#      Offline download: https://github.com/wangjun796/litellm/releases/tag/image-v1.116.0-cn-arm64
 #      If the Ascend nodes cannot reach ghcr.io, mirror the image first, for example on a node that can:
 #        docker pull ghcr.io/wangjun796/litellm:cn-arm64
 #        docker tag  ghcr.io/wangjun796/litellm:cn-arm64 <internal-registry>/litellm:cn-arm64
@@ -48,9 +52,9 @@ data:
       # api_base to load-balance across several vLLM replicas.
     litellm_settings:
       drop_params: true
-    general_settings:
-      alerting: ["slack"]
-      # master_key comes from the LITELLM_MASTER_KEY env var, not from this file.
+    # master_key comes from the LITELLM_MASTER_KEY env var, not from this file.
+    # Add alerting: ["slack"] here only when SLACK_WEBHOOK_URL is configured.
+    general_settings: {}
 ---
 apiVersion: v1
 kind: Secret

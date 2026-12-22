@@ -1,0 +1,164 @@
+# LiteLLM 中国版/企业版 ARM64 离线 K8s 清单
+# 适用：昇腾服务器 + openEuler + vLLM + Kubernetes（内网/离线环境）
+#
+# 与 litellm-cn-arm64.yaml 的区别：
+#   * 镜像必须预先离线导入到每台 worker 节点的容器运行时，imagePullPolicy=IfNotPresent
+#   * 不强制依赖 PostgreSQL：DATABASE_URL 缺省时以无数据库模式启动，先跑通 vLLM 网关
+#   * 去掉了需要 SLACK_WEBHOOK_URL 的 alerting 配置，避免无 webhook 时启动告警/报错
+#
+# 前置步骤见 README.md：
+#   1. 从 Release 下载 litellm-v<version>-cn-arm64.tar.gz 并校验 sha256
+#   2. 在每个 worker 节点导入镜像（containerd: ctr -n k8s.io images import litellm-image.tar）
+#   3. 修改下方 ConfigMap 里的 api_base，指向集群内 vLLM 的 OpenAI 兼容端点
+#   4. 修改 Secret 里的 LITELLM_MASTER_KEY / LITELLM_SALT_KEY（或用 deploy-cn-arm64.sh 自动生成）
+#
+# 部署：
+#   kubectl apply -f litellm/deploy/kubernetes/litellm-cn-arm64-offline.yaml
+#   kubectl -n litellm rollout status deploy/litellm
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: litellm
+  labels:
+    app.kubernetes.io/part-of: litellm
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: litellm
+  labels:
+    app: litellm
+data:
+  config.yaml: |
+    model_list:
+      # 对外暴露的模型名 -> 集群内 vLLM 的 OpenAI 兼容服务。
+      # 先用下面命令确认实际的 service 名、命名空间和端口：
+      #   kubectl get svc -A | grep -i vllm
+      - model_name: qwen3-32b
+        litellm_params:
+          model: openai/Qwen3-32B
+          api_base: http://vllm.vllm-system.svc.cluster.local:8000/v1
+          api_key: "none"
+      # 多个 vLLM 副本做负载均衡时，重复同一 model_name、换不同 api_base 即可。
+    litellm_settings:
+      drop_params: true
+      num_retries: 2
+      request_timeout: 600
+    # master_key 由环境变量 LITELLM_MASTER_KEY 提供，不写在配置文件里。
+    # 需要 UI / 组织 / 花费跟踪时，在 Secret 中启用 DATABASE_URL 并连接 PostgreSQL。
+    general_settings: {}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: litellm-secrets
+  namespace: litellm
+  labels:
+    app: litellm
+type: Opaque
+stringData:
+  # 生成方式：LITELLM_MASTER_KEY=sk-$(openssl rand -hex 32)
+  LITELLM_MASTER_KEY: "sk-CHANGE_ME_generate_with_openssl_rand_hex_32"
+  # SALT_KEY 必须固定并长期保存，否则重启后已加密的凭据无法解密。
+  LITELLM_SALT_KEY: "sk-CHANGE_ME_generate_with_openssl_rand_hex_32"
+  # 可选：启用管理 UI / 虚拟 Key / 花费跟踪时取消注释并填入可达的 PostgreSQL。
+  # DATABASE_URL: "postgresql://<user>:<password>@<postgres-host>:5432/<db>"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm
+  namespace: litellm
+  labels:
+    app: litellm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: litellm
+  template:
+    metadata:
+      labels:
+        app: litellm
+    spec:
+      # LiteLLM 是纯 CPU 的 API 网关，不占用昇腾 NPU；NPU 由 vLLM 容器使用。
+      # 如需固定到特定节点（例如带 npu=ascend 标签的节点），取消下面 nodeSelector 的注释：
+      # nodeSelector:
+      #   npu: ascend
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 0
+        fsGroup: 65532
+      containers:
+        - name: litellm
+          # 与 Release 中 docker-archive 的 tag 一致；离线导入后请勿改为 IfNotPresent 以外策略。
+          image: ghcr.io/wangjun796/litellm:cn-arm64
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--config"
+            - "/etc/litellm/config.yaml"
+            - "--port"
+            - "4000"
+          ports:
+            - name: http
+              containerPort: 4000
+              protocol: TCP
+          envFrom:
+            - secretRef:
+                name: litellm-secrets
+          volumeMounts:
+            - name: config
+              mountPath: /etc/litellm
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /health/readiness
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/liveliness
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          configMap:
+            name: litellm-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm
+  namespace: litellm
+  labels:
+    app: litellm
+spec:
+  type: ClusterIP
+  selector:
+    app: litellm
+  ports:
+    - name: http
+      port: 4000
+      targetPort: http
+      protocol: TCP
+  # 无 Ingress / LoadBalancer 时，可把 type 改成 NodePort 并指定 nodePort: 30400，
+  # 然后从 openEuler 宿主机用 http://<node-ip>:30400 访问。

@@ -1,22 +1,35 @@
 name: Build ARM64 Image
 
+# Builds a linux/arm64 LiteLLM proxy image from this branch, publishes it to
+# GHCR, and publishes a docker-archive tarball as a GitHub Release asset so
+# that air-gapped Ascend / openEuler / Kubernetes clusters can import it
+# without reaching ghcr.io.
+
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish the offline docker-archive as a GitHub Release asset"
+        type: boolean
+        default: true
   push:
     branches:
       - litellm_cn_enterprise_arm64
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 concurrency:
   group: build-arm64-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
 jobs:
   build-and-push:
-    name: Build and push linux/arm64 image
+    name: Build, push and publish linux/arm64 image
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     steps:
@@ -25,26 +38,134 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Resolve version and tags
+        id: meta
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)"
+          SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=image-v${VERSION}-cn-arm64" >> "$GITHUB_OUTPUT"
+          echo "archive=litellm-v${VERSION}-cn-arm64.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "Version: ${VERSION}  sha: ${SHORT_SHA}"
+
       - name: Log in to the GitHub Container Registry
         run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Build the image
         env:
-          IMAGE: ghcr.io/${{ github.repository }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
         run: |
-          SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
+          set -euo pipefail
           docker build \
+            --platform linux/arm64 \
             -f litellm/deploy/docker/Dockerfile \
             --build-arg LITELLM_RELEASE_TAG=cn-arm64-${SHORT_SHA} \
             -t "${IMAGE}:cn-arm64" \
             -t "${IMAGE}:cn-arm64-${SHORT_SHA}" \
             .
+          ARCH="$(docker image inspect "${IMAGE}:cn-arm64" --format '{{.Os}}/{{.Architecture}}')"
+          test "${ARCH}" = "linux/arm64" || { echo "unexpected image platform: ${ARCH}" >&2; exit 1; }
+          echo "Built ${IMAGE}:cn-arm64 (${ARCH})"
+
+      - name: Export offline docker-archive
+        id: archive
+        run: |
+          set -euo pipefail
+          ARCHIVE="${RUNNER_TEMP}/${{ steps.meta.outputs.archive }}"
+          # docker-archive keeps the original tag, so `docker load` / `ctr images import`
+          # restore ghcr.io/wangjun796/litellm:cn-arm64 exactly as the manifest expects.
+          docker save "${IMAGE}:cn-arm64" -o "${RUNNER_TEMP}/litellm-image.tar"
+          gzip -6 -c "${RUNNER_TEMP}/litellm-image.tar" > "${ARCHIVE}"
+          rm -f "${RUNNER_TEMP}/litellm-image.tar"
+          ( cd "${RUNNER_TEMP}" && sha256sum "${{ steps.meta.outputs.archive }}" > "${{ steps.meta.outputs.archive }}.sha256" )
+          echo "path=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+          echo "digest=sha256:$(docker image inspect "${IMAGE}:cn-arm64" --format '{{.Id}}' | cut -d: -f2)" >> "$GITHUB_OUTPUT"
+          ls -lh "${ARCHIVE}"
+          cat "${ARCHIVE}.sha256"
+
+      - name: Publish the offline image as a downloadable Release
+        if: github.event_name != 'workflow_dispatch' || inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          ARCHIVE: ${{ steps.meta.outputs.archive }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          DIGEST: ${{ steps.archive.outputs.digest }}
+        run: |
+          set -euo pipefail
+          NOTES="${RUNNER_TEMP}/release-notes.md"
+          SHA256="$(cut -d' ' -f1 "${RUNNER_TEMP}/${ARCHIVE}.sha256")"
+          SIZE="$(stat -c %s "${RUNNER_TEMP}/${ARCHIVE}")"
+          cat > "${NOTES}" <<EOF
+          # LiteLLM v${VERSION} 中国版 / 企业版 linux/arm64 离线镜像
+
+          面向 **昇腾服务器 + openEuler + vLLM + Kubernetes** 的离线 K8s 部署镜像。
+          构建源码：\`${GITHUB_SHA}\` (\`${SHORT_SHA}\`)，分支 \`litellm_cn_enterprise_arm64\`。
+
+          | 项目 | 值 |
+          | --- | --- |
+          | 镜像 | \`ghcr.io/wangjun796/litellm:cn-arm64\` |
+          | 另附 tag | \`ghcr.io/wangjun796/litellm:cn-arm64-${SHORT_SHA}\` |
+          | 架构 | linux/arm64 |
+          | 镜像 ID | \`${DIGEST}\` |
+          | 离线包 | \`${ARCHIVE}\` (${SIZE} 字节，gzip 压缩的 docker-archive) |
+          | sha256(gz) | \`${SHA256}\` |
+
+          ## 下载后校验
+
+          ~~~sh
+          echo "${SHA256}  ${ARCHIVE}" | sha256sum -c -
+          ~~~
+
+          ## 离线导入（在每台 K8s  worker 节点执行）
+
+          containerd / k3s / K8s 自带运行时：
+
+          ~~~sh
+          gunzip -c ${ARCHIVE} > litellm-image.tar
+          ctr -n k8s.io images import litellm-image.tar
+          # 若导入后没有 tag，可显式指定：ctr -n k8s.io images import --base-name ghcr.io/wangjun796/litellm:cn-arm64 litellm-image.tar
+          ctr -n k8s.io images ls | grep litellm
+          ~~~
+
+          Docker / nerdctl：
+
+          ~~~sh
+          gunzip -c ${ARCHIVE} | docker load
+          # 或：gunzip -c ${ARCHIVE} | nerdctl -n k8s.io load
+          docker images | grep litellm
+          ~~~
+
+          导入后请使用 \`imagePullPolicy: IfNotPresent\` 的清单：
+          \`litellm/deploy/kubernetes/litellm-cn-arm64-offline.yaml\`。
+          完整步骤见 \`litellm/deploy/kubernetes/README.md\`。
+
+          ## 在线拉取（节点能访问 ghcr.io 时）
+
+          ~~~sh
+          docker pull ghcr.io/wangjun796/litellm:cn-arm64
+          ~~~
+          EOF
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${RUNNER_TEMP}/${ARCHIVE}" "${RUNNER_TEMP}/${ARCHIVE}.sha256" --clobber
+            gh release edit "${RELEASE_TAG}" --notes-file "${NOTES}"
+          else
+            gh release create "${RELEASE_TAG}" \
+              --target "${GITHUB_SHA}" \
+              --title "LiteLLM v${VERSION} cn-arm64 offline image" \
+              --notes-file "${NOTES}" \
+              "${RUNNER_TEMP}/${ARCHIVE}" "${RUNNER_TEMP}/${ARCHIVE}.sha256"
+          fi
+          echo "Download: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
 
       - name: Push the image tags
         env:
-          IMAGE: ghcr.io/${{ github.repository }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
         run: |
-          SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
+          set -euo pipefail
           docker push "${IMAGE}:cn-arm64"
           docker push "${IMAGE}:cn-arm64-${SHORT_SHA}"
 
