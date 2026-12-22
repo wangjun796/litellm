@@ -1,0 +1,53 @@
+name: Build ARM64 Image
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - litellm_cn_enterprise_arm64
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-push:
+    name: Build and push linux/arm64 image
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Log in to the GitHub Container Registry
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build the image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
+          docker build \
+            -f litellm/deploy/docker/Dockerfile \
+            --build-arg LITELLM_RELEASE_TAG=cn-arm64-${SHORT_SHA} \
+            -t "${IMAGE}:cn-arm64" \
+            -t "${IMAGE}:cn-arm64-${SHORT_SHA}" \
+            .
+
+      - name: Push the image tags
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
+          docker push "${IMAGE}:cn-arm64"
+          docker push "${IMAGE}:cn-arm64-${SHORT_SHA}"
+
+      - name: Log out of the registry
+        if: always()
+        run: docker logout ghcr.io

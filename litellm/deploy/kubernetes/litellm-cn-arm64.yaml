@@ -1,0 +1,160 @@
+# LiteLLM (Chinese + enterprise-unlocked) ARM64 deployment for Ascend + openEuler + vLLM + Kubernetes.
+#
+# Prereq on the cluster:
+#   1. The image: ghcr.io/wangjun796/litellm:cn-arm64 (built by .github/workflows/build-arm64-image.yml).
+#      If the Ascend nodes cannot reach ghcr.io, mirror the image first, for example on a node that can:
+#        docker pull ghcr.io/wangjun796/litellm:cn-arm64
+#        docker tag  ghcr.io/wangjun796/litellm:cn-arm64 <internal-registry>/litellm:cn-arm64
+#        docker push <internal-registry>/litellm:cn-arm64
+#      then replace the image below with <internal-registry>/litellm:cn-arm64.
+#   2. A reachable PostgreSQL for the admin UI, organizations and spend tracking, e.g.
+#        postgresql://<user>:<password>@<postgres-host>:5432/<db>
+#      Set it in the litellm-secrets Secret below as DATABASE_URL.
+#   3. Keys, generated once and kept:
+#        LITELLM_MASTER_KEY=sk-$(openssl rand -hex 32)
+#        LITELLM_SALT_KEY=sk-$(openssl rand -hex 32)
+#
+# Apply:
+#   kubectl apply -f litellm/deploy/kubernetes/litellm-cn-arm64.yaml
+#
+# The vLLM entry below assumes a vLLM service exposing the OpenAI-compatible API
+# in the cluster (adjust namespace/host/port to your deployment):
+#   kubectl -n vllm-system get svc
+#
+# UI: http://<load-balancer-or-nodeport>:4000/ui (default language is Chinese).
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: litellm
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: litellm
+  labels:
+    app: litellm
+data:
+  config.yaml: |
+    model_list:
+      # Exposed model name -> vLLM served model, via the OpenAI-compatible endpoint.
+      - model_name: qwen3-32b
+        litellm_params:
+          model: openai/Qwen3-32B
+          api_base: http://vllm.vllm-system.svc.cluster.local:8000/v1
+          api_key: "none"
+      # Add one entry per vLLM model; repeat the same model_name with a different
+      # api_base to load-balance across several vLLM replicas.
+    litellm_settings:
+      drop_params: true
+    general_settings:
+      alerting: ["slack"]
+      # master_key comes from the LITELLM_MASTER_KEY env var, not from this file.
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: litellm-secrets
+  namespace: litellm
+  labels:
+    app: litellm
+type: Opaque
+stringData:
+  LITELLM_MASTER_KEY: "sk-<generated-master-key>"
+  LITELLM_SALT_KEY: "sk-<generated-salt-key>"
+  DATABASE_URL: "postgresql://<user>:<password>@<postgres-host>:5432/<db>"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm
+  namespace: litellm
+  labels:
+    app: litellm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: litellm
+  template:
+    metadata:
+      labels:
+        app: litellm
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 0
+        fsGroup: 65532
+      containers:
+        - name: litellm
+          image: ghcr.io/wangjun796/litellm:cn-arm64
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--config"
+            - "/etc/litellm/config.yaml"
+            - "--port"
+            - "4000"
+          ports:
+            - name: http
+              containerPort: 4000
+              protocol: TCP
+          envFrom:
+            - secretRef:
+                name: litellm-secrets
+          volumeMounts:
+            - name: config
+              mountPath: /etc/litellm
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /health/readiness
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/liveliness
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          configMap:
+            name: litellm-config
+      # Pin to Ascend nodes when they carry a dedicated label:
+      #   kubectl label nodes <ascend-node> npu=ascend
+      # nodeSelector:
+      #   npu: ascend
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm
+  namespace: litellm
+  labels:
+    app: litellm
+spec:
+  type: ClusterIP
+  selector:
+    app: litellm
+  ports:
+    - name: http
+      port: 4000
+      targetPort: http
+      protocol: TCP
