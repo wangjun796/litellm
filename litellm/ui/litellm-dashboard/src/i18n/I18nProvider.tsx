@@ -25,11 +25,14 @@ export function LanguageGate({ i18n, locales, store, children }: LanguageGatePro
     () => resolveLanguage(store.read(), locales),
     () => DEFAULT_LANGUAGE,
   );
-  const [settled, setSettled] = useState(DEFAULT_LANGUAGE);
+  const [settled, setSettled] = useState<string | null>(null);
 
   useEffect(() => {
     const load = locales.get(language);
-    if (!load) return;
+    if (!load) {
+      setSettled(language);
+      return;
+    }
     load()
       .then((messages) => {
         i18n.addResourceBundle(language, "translation", messages);

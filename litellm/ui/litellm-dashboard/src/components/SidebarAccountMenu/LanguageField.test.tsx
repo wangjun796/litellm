@@ -7,6 +7,8 @@ import { englishName, Locales, nativeName } from "@/i18n/languages";
 import LanguageField from "./LanguageField";
 
 const locales: Locales = new Map([
+  ["en", async () => ({})],
+  ["zh-CN", async () => ({})],
   ["ja", async () => ({})],
   ["es", async () => ({})],
 ]);
@@ -19,7 +21,7 @@ const renderField = (fieldLocales: Locales) => {
 };
 
 describe("LanguageField", () => {
-  it("stays hidden while English is the only language", () => {
+  it("stays hidden while only the default language is available", () => {
     const { container } = renderField(new Map());
 
     expect(container).toBeEmptyDOMElement();

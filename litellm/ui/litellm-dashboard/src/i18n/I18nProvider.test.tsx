@@ -63,7 +63,7 @@ describe("LanguageGate", () => {
     expect(document.documentElement.lang).toBe("ja");
   });
 
-  it.each([null, "en", "fr"])("shows English without loading anything when the stored value is %j", (stored) => {
+  it.each([null, "en", "fr"])("shows the base English strings without loading anything when the stored value is %j", (stored) => {
     const load = vi.fn(async () => japanese);
     renderGate(stored, new Map([["ja", load]]));
 

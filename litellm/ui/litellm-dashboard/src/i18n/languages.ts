@@ -9,6 +9,7 @@ export type LanguageStore = { readonly read: () => string | null; readonly write
 export const LANGUAGE_STORAGE_KEY = "litellm_language";
 
 export const LOCALES: Locales = new Map([
+  ["en", () => import("./locales/en.json").then((module) => module.default)],
   ["zh-CN", () => import("./locales/zh-CN.json").then((module) => module.default)],
 ]);
 
@@ -20,7 +21,9 @@ export const browserLanguageStore: LanguageStore = {
 export const resolveLanguage = (stored: string | null, locales: Locales): string =>
   stored !== null && locales.has(stored) ? stored : DEFAULT_LANGUAGE;
 
-export const supportedLanguages = (locales: Locales): readonly string[] => [DEFAULT_LANGUAGE, ...locales.keys()];
+export const supportedLanguages = (locales: Locales): readonly string[] => [
+  ...new Set([DEFAULT_LANGUAGE, ...locales.keys()]),
+];
 
 const displayName = (language: string, displayLanguage: string): string =>
   new Intl.DisplayNames([displayLanguage], { type: "language" }).of(language) ?? language;
@@ -30,4 +33,4 @@ export const nativeName = (language: string): string => {
   return name.charAt(0).toLocaleUpperCase(language) + name.slice(1);
 };
 
-export const englishName = (language: string): string => displayName(language, DEFAULT_LANGUAGE);
+export const englishName = (language: string): string => displayName(language, "en");

@@ -9,19 +9,19 @@ describe("resolveLanguage", () => {
     expect(resolveLanguage("ja", locales)).toBe("ja");
   });
 
-  it.each([null, "", "en", "fr", "JA", "ja-JP", "__proto__"])("shows English when the stored value is %j", (stored) => {
-    expect(resolveLanguage(stored, locales)).toBe("en");
+  it.each([null, "", "en", "fr", "JA", "ja-JP", "__proto__"])("shows Chinese when the stored value is %j", (stored) => {
+    expect(resolveLanguage(stored, locales)).toBe("zh-CN");
   });
 
-  it("shows English when no language besides English has translations", () => {
-    expect(resolveLanguage("ja", new Map())).toBe("en");
+  it("shows Chinese when no language besides Chinese has translations", () => {
+    expect(resolveLanguage("ja", new Map())).toBe("zh-CN");
   });
 });
 
 describe("supportedLanguages", () => {
-  it("puts English first, then every language with translations", () => {
-    expect(supportedLanguages(locales)).toEqual(["en", "ja"]);
-    expect(supportedLanguages(new Map())).toEqual(["en"]);
+  it("puts the default language first, then every other language with translations", () => {
+    expect(supportedLanguages(locales)).toEqual(["zh-CN", "ja"]);
+    expect(supportedLanguages(new Map())).toEqual(["zh-CN"]);
   });
 });
 
