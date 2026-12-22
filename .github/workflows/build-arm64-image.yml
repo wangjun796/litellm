@@ -161,7 +161,11 @@ jobs:
           fi
           echo "Download: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
 
+      # Best effort: on fork repositories the workflow GITHUB_TOKEN is denied
+      # write_package on ghcr.io, so online pulling may be unavailable while
+      # the offline Release archive above still publishes successfully.
       - name: Push the image tags
+        continue-on-error: true
         env:
           SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
         run: |
