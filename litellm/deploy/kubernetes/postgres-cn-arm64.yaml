@@ -1,0 +1,84 @@
+# In-cluster PostgreSQL for the air-gapped LiteLLM UI (organizations, virtual keys, spend tracking).
+# Import docker.io/library/postgres:16-alpine from litellm-cn-arm64-offline-bundle.tar.gz first
+# (see README.md section 3.5), then:
+#   kubectl apply -f litellm/deploy/kubernetes/postgres-cn-arm64.yaml
+# Then set in litellm-secrets:
+#   DATABASE_URL: postgresql://litellm:<POSTGRES_PASSWORD below>@postgres.litellm.svc:5432/litellm
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-secret
+  namespace: litellm
+type: Opaque
+stringData:
+  POSTGRES_USER: litellm
+  POSTGRES_DB: litellm
+  POSTGRES_PASSWORD: "<set-a-strong-password>"
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: litellm
+  labels:
+    app: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: docker.io/library/postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5432
+          envFrom:
+            - secretRef:
+                name: postgres-secret
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "litellm"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "2Gi"
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # storageClassName: <your-storage-class>   # set when the cluster has no default StorageClass
+        resources:
+          requests:
+            storage: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: litellm
+  labels:
+    app: postgres
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432

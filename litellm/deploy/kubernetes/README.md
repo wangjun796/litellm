@@ -75,6 +75,34 @@ docker push registry.internal/litellm:cn-arm64
 > k3s 若使用自带 containerd，可用 `sudo k3s ctr images import litellm-image.tar`。
 > 用 Docker 作为 K8s 运行时时 `docker load` 即可；用 containerd 时**只做 docker load 不会生效**。
 
+## 3.5 完整离线包（DCE 5.0 / Kangaroo 上传推荐）
+
+Release 中另有 **`litellm-cn-arm64-offline-bundle.tar.gz`**，是经典 **docker-archive** 格式（非 OCI 布局），老版本 `docker load`、DCE 5.0（Kangaroo）镜像仓库的"上传镜像"入口均可直接识别，单包含两个镜像：
+
+| 镜像 | 用途 |
+| --- | --- |
+| `ghcr.io/wangjun796/litellm:cn-arm64` | LiteLLM 网关本体（基础镜像 Wolfi 的层已含在内，无需另拉任何镜像） |
+| `docker.io/library/postgres:16-alpine` | 管理台/组织/花费统计所需的 PostgreSQL（内网无数据库时集群内自建） |
+
+```sh
+# 校验
+sha256sum -c litellm-cn-arm64-offline-bundle.tar.gz.sha256
+
+# 老 docker：一次加载两个镜像
+gunzip -c litellm-cn-arm64-offline-bundle.tar.gz | docker load
+
+# containerd 节点：先解出 tar 再导入
+gunzip -c litellm-cn-arm64-offline-bundle.tar.gz > offline-bundle.tar
+ctr -n k8s.io images import offline-bundle.tar
+
+# DCE 5.0 上传：解出内层 .tar 后在"镜像仓库 -> 上传"处选择；
+# 或 docker load 后 docker tag 成 DCE 仓库地址再 docker push（最稳）
+```
+
+> 说明：镜像是分层文件系统，`docker save` 出来的归档始终包含基础镜像的全部层，**不存在需要单独下载的"基础镜像"**。若之前的 OCI 布局包在某个工具里导入异常，用本 docker-archive 包即可。
+
+内网没有现成 PostgreSQL 时，导入本包后可直接 `kubectl apply -f litellm/deploy/kubernetes/postgres-cn-arm64.yaml` 在集群内起一个单实例库（改好 Secret 里的密码与 StorageClass），再把 `DATABASE_URL: postgresql://litellm:<密码>@postgres.litellm.svc:5432/litellm` 填入 litellm-secrets。
+
 ## 4. 配置
 
 编辑 `litellm-cn-arm64-offline.yaml` 的 ConfigMap，把 `api_base` 指向集群内 vLLM 服务：
