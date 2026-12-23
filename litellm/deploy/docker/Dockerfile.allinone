@@ -1,0 +1,27 @@
+# All-in-one image: LiteLLM proxy with a bundled PostgreSQL server, so an
+# air-gapped cluster whose registry upload accepts one image per archive can
+# deploy everything (gateway + admin UI + organizations) from a single tar.
+#
+# Build after the main image:
+#   docker build -f litellm/deploy/docker/Dockerfile \
+#     -t ghcr.io/wangjun796/litellm:cn-arm64 .
+#   docker build -f litellm/deploy/docker/Dockerfile.allinone \
+#     -t ghcr.io/wangjun796/litellm:cn-arm64-allinone .
+ARG BASE_IMAGE=ghcr.io/wangjun796/litellm:cn-arm64
+FROM ${BASE_IMAGE}
+
+USER root
+
+RUN apk add --no-cache postgresql-16 postgresql-16-client
+
+COPY litellm/deploy/docker/docker-entrypoint-allinone.sh /app/docker-entrypoint-allinone.sh
+RUN chmod 0755 /app/docker-entrypoint-allinone.sh && \
+    mkdir -p /var/lib/litellm-pg && \
+    chown -R 65532:0 /var/lib/litellm-pg && \
+    chmod -R g=u,g+w /var/lib/litellm-pg
+
+USER 65532:65532
+
+EXPOSE 4000/tcp 4001/tcp 3000/tcp
+
+ENTRYPOINT ["/app/docker-entrypoint-allinone.sh"]

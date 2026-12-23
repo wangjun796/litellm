@@ -69,6 +69,15 @@ jobs:
           test "${ARCH}" = "linux/arm64" || { echo "unexpected image platform: ${ARCH}" >&2; exit 1; }
           echo "Built ${IMAGE}:cn-arm64 (${ARCH})"
 
+      - name: Build the all-in-one image
+        run: |
+          set -euo pipefail
+          docker build \
+            -f litellm/deploy/docker/Dockerfile.allinone \
+            -t "${IMAGE}:cn-arm64-allinone" \
+            .
+          test "$(docker image inspect "${IMAGE}:cn-arm64-allinone" --format '{{.Os}}/{{.Architecture}}')" = "linux/arm64"
+
       - name: Export offline docker-archive
         id: archive
         run: |
@@ -84,6 +93,17 @@ jobs:
           echo "digest=sha256:$(docker image inspect "${IMAGE}:cn-arm64" --format '{{.Id}}' | cut -d: -f2)" >> "$GITHUB_OUTPUT"
           ls -lh "${ARCHIVE}"
           cat "${ARCHIVE}.sha256"
+
+      - name: Export all-in-one docker-archive
+        id: archive_allinone
+        run: |
+          set -euo pipefail
+          docker save "${IMAGE}:cn-arm64-allinone" -o "${RUNNER_TEMP}/allinone-image.tar"
+          gzip -6 -c "${RUNNER_TEMP}/allinone-image.tar" > "${RUNNER_TEMP}/litellm-cn-arm64-allinone.tar.gz"
+          rm -f "${RUNNER_TEMP}/allinone-image.tar"
+          ( cd "${RUNNER_TEMP}" && sha256sum litellm-cn-arm64-allinone.tar.gz > litellm-cn-arm64-allinone.tar.gz.sha256 )
+          echo "digest=sha256:$(docker image inspect "${IMAGE}:cn-arm64-allinone" --format '{{.Id}}' | cut -d: -f2)" >> "$GITHUB_OUTPUT"
+          ls -lh "${RUNNER_TEMP}/litellm-cn-arm64-allinone.tar.gz"
 
       - name: Publish the offline image as a downloadable Release
         if: github.event_name != 'workflow_dispatch' || inputs.publish_release
@@ -113,6 +133,18 @@ jobs:
           | 镜像 ID | \`${DIGEST}\` |
           | 离线包 | \`${ARCHIVE}\` (${SIZE} 字节，gzip 压缩的 docker-archive) |
           | sha256(gz) | \`${SHA256}\` |
+          | All-in-one 镜像 | \`ghcr.io/wangjun796/litellm:cn-arm64-allinone\`（内置 PostgreSQL，单容器即可跑网关+管理台+组织） |
+          | All-in-one 镜像 ID | \`${{ steps.archive_allinone.outputs.digest }}\` |
+          | All-in-one 离线包 | \`litellm-cn-arm64-allinone.tar.gz\`（单镜像 docker-archive，适合逐包上传镜像仓库） |
+
+          ## All-in-one 用法（无需外部数据库）
+
+          ~~~sh
+          gunzip -c litellm-cn-arm64-allinone.tar.gz > allinone.tar
+          ctr -n k8s.io images import allinone.tar
+          # 部署清单: litellm/deploy/kubernetes/litellm-cn-arm64-allinone.yaml
+          # 必须设置 POSTGRES_PASSWORD，数据目录 /var/lib/litellm-pg 建议挂 PVC
+          ~~~
 
           ## 下载后校验
 
@@ -149,15 +181,16 @@ jobs:
           docker pull ghcr.io/wangjun796/litellm:cn-arm64
           ~~~
           EOF
+          ASSETS="${RUNNER_TEMP}/${ARCHIVE} ${RUNNER_TEMP}/${ARCHIVE}.sha256 ${RUNNER_TEMP}/litellm-cn-arm64-allinone.tar.gz ${RUNNER_TEMP}/litellm-cn-arm64-allinone.tar.gz.sha256"
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release upload "${RELEASE_TAG}" "${RUNNER_TEMP}/${ARCHIVE}" "${RUNNER_TEMP}/${ARCHIVE}.sha256" --clobber
+            gh release upload "${RELEASE_TAG}" ${ASSETS} --clobber
             gh release edit "${RELEASE_TAG}" --notes-file "${NOTES}"
           else
             gh release create "${RELEASE_TAG}" \
               --target "${GITHUB_SHA}" \
               --title "LiteLLM v${VERSION} cn-arm64 offline image" \
               --notes-file "${NOTES}" \
-              "${RUNNER_TEMP}/${ARCHIVE}" "${RUNNER_TEMP}/${ARCHIVE}.sha256"
+              ${ASSETS}
           fi
           echo "Download: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
 
@@ -172,6 +205,7 @@ jobs:
           set -euo pipefail
           docker push "${IMAGE}:cn-arm64"
           docker push "${IMAGE}:cn-arm64-${SHORT_SHA}"
+          docker push "${IMAGE}:cn-arm64-allinone"
 
       - name: Log out of the registry
         if: always()

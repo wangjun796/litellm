@@ -103,6 +103,27 @@ ctr -n k8s.io images import offline-bundle.tar
 
 内网没有现成 PostgreSQL 时，导入本包后可直接 `kubectl apply -f litellm/deploy/kubernetes/postgres-cn-arm64.yaml` 在集群内起一个单实例库（改好 Secret 里的密码与 StorageClass），再把 `DATABASE_URL: postgresql://litellm:<密码>@postgres.litellm.svc:5432/litellm` 填入 litellm-secrets。
 
+## 3.6 All-in-one 单镜像（一个 tar 只含一个镜像，内置 PostgreSQL）
+
+如果镜像仓库的上传入口一个包只允许一个镜像，直接用 all-in-one 包，一次上传即可，
+镜像内部自带 PostgreSQL，不再需要单独的 postgres 包或外部数据库：
+
+```sh
+# 下载（Release: image-v1.116.0-cn-arm64）
+#   litellm-cn-arm64-allinone.tar.gz  仅含 ghcr.io/wangjun796/litellm:cn-arm64-allinone
+gunzip -c litellm-cn-arm64-allinone.tar.gz > allinone.tar
+# DCE 5.0：控制台"镜像仓库 -> 上传"选择 allinone.tar
+# 或节点导入： sudo ctr -n k8s.io images import allinone.tar
+```
+
+部署清单换成 `litellm/deploy/kubernetes/litellm-cn-arm64-allinone.yaml`
+（Secret 里必须设置 `POSTGRES_PASSWORD`；数据库数据在 `/var/lib/litellm-pg`，
+清单已配 PVC，Pod 重建数据不丢）。
+
+说明：`ghcr.io/wangjun796/litellm:cn-arm64` 本体其实已经是自包含的完整镜像
+（31 层里包含全部基础镜像内容），postgres 只是可选的外部数据库服务，
+不是它的运行依赖；all-in-one 只是把两者装进同一个容器方便离线交付。
+
 ## 4. 配置
 
 编辑 `litellm-cn-arm64-offline.yaml` 的 ConfigMap，把 `api_base` 指向集群内 vLLM 服务：
