@@ -12,7 +12,13 @@ FROM ${BASE_IMAGE}
 
 USER root
 
-RUN apk add --no-cache postgresql-16 postgresql-16-client
+# The base image pins out libssl3/libcrypto3 (Prisma ships its own OpenSSL 3.5.9
+# as loose files) and adds Chainguard's cgr repo, whose postgres series would
+# mis-resolve ecpg. Drop both before installing the Wolfi postgresql-16 chain;
+# openssl-3.6 packages satisfy the same soname ABI Prisma links against.
+RUN sed -i '/cgr\.dev/d' /etc/apk/repositories && \
+    sed -i 's/!libssl3//g; s/!libcrypto3//g' /lib/apk/db/world && \
+    apk add --no-cache postgresql-16 postgresql-16-client
 
 COPY litellm/deploy/docker/docker-entrypoint-allinone.sh /app/docker-entrypoint-allinone.sh
 RUN chmod 0755 /app/docker-entrypoint-allinone.sh && \
